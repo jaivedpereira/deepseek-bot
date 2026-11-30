@@ -112,6 +112,21 @@ function conversationOf(chat: string, topic: string | null): string {
   return topic === null ? chat : `${chat}:${topic}`
 }
 
+/**
+ * Reference images in an answer, taken out of the text: `![caption](https url)`, up to five, each once.
+ * The caption becomes the photo's caption; the URL is one Telegram fetches itself, so it must be public
+ * — a cover from the web is. Everything else stays exactly as the model wrote it.
+ */
+export function imageReferences(markdown: string): { text: string; images: Array<{ alt: string; url: string }> } {
+  const images: Array<{ alt: string; url: string }> = []
+  const text = markdown.replace(/!\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)/g, (_match, alt: string, url: string) => {
+    if (images.length < 5 && !images.some((image) => image.url === url)) images.push({ alt, url })
+    return ''
+  })
+  // Removing an inline image can leave a blank line behind; an answer made only of images is empty.
+  return { text: text.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim(), images }
+}
+
 export interface TelegramTransport extends Transport {
   authenticate(): Promise<void>
   ready(): boolean
@@ -161,6 +176,8 @@ export function createTelegramTransport(host: TelegramHost): TelegramTransport {
   /** Per-conversation ring of what we have seen, since the API offers no history (bounded LRU). */
   const MAX_SEEN_CHATS = 500
   const seenMessages = new Map<string, Array<{ ts: string; who: string; text: string }>>()
+  /** Image URLs already sent to a conversation, so an edited progress message does not repeat them. */
+  const sentImages = new Map<string, Set<string>>()
   const HISTORY_PER_CHAT = 50
   const typingByChat = new Map<string, { refs: number; timer: ReturnType<typeof setInterval> | null; failed: boolean; callbacks: Set<() => void> }>()
 
@@ -632,12 +649,14 @@ export function createTelegramTransport(host: TelegramHost): TelegramTransport {
      */
     async post(target: Target, markdown: string, options?: { replace?: string | null; buttons?: ActionButton[]; answer?: boolean; replyTo?: string }): Promise<PostedMessage | null> {
       // Tables become lists before the answer is cut into parts: a table across the cut kept its pipes.
-      const text = tablesAsLists(markdown)
+      // Reference images come out of the text and are sent as photos below.
+      const { text: plain, images } = imageReferences(tablesAsLists(markdown))
+      const text = plain
       // Buttons as an inline keyboard on the last part, where the question ends. callback_data is capped
       // at 64 bytes by Telegram; an id longer than that goes without a button and is answered by typing.
       const keyboard = (options?.buttons ?? []).filter((button) => Buffer.byteLength(button.id) <= 64)
         .slice(0, 5).map((button) => ({ text: button.label.slice(0, 64), callback_data: button.id }))
-      const chunks = numberedParts(text, MESSAGE_LIMIT)
+      const chunks = text === '' ? [] : numberedParts(text, MESSAGE_LIMIT)
       let first: PostedMessage | null = null
       let replace = options?.replace ?? null
       for (const [i, body] of chunks.entries()) {
@@ -660,6 +679,27 @@ export function createTelegramTransport(host: TelegramHost): TelegramTransport {
         }
         replace = null
         if (i === 0) first = { channel: target.channel, ts: String(sent.message_id) }
+      }
+      // Reference images, as images: sendPhoto takes a public URL and Telegram fetches it itself. Each URL
+      // reaches a conversation once, so an answer edited over a progress message does not repeat them.
+      const key = conversationOf(target.channel, target.threadTs)
+      for (const image of images) {
+        const sentKeys = sentImages.get(key) ?? new Set<string>()
+        if (sentKeys.has(image.url)) continue
+        try {
+          const photo = await call<TelegramMessage>('sendPhoto', {
+            chat_id: target.channel,
+            ...inTopic(target),
+            photo: image.url,
+            ...(image.alt.trim() !== '' ? { caption: image.alt.trim().slice(0, 1024) } : {}),
+          }, 30_000)
+          sentKeys.add(image.url)
+          if (sentKeys.size > 40) { const oldest = sentKeys.values().next().value; if (oldest !== undefined) sentKeys.delete(oldest) }
+          sentImages.set(key, sentKeys)
+          if (first === null) first = { channel: target.channel, ts: String(photo.message_id) }
+        } catch (e) {
+          log(`telegram image failed: ${String((e as Error)?.message ?? e)} (${image.url.slice(0, 80)})`)
+        }
       }
       return first
     },
