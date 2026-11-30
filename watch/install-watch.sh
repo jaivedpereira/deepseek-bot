@@ -138,7 +138,7 @@ Environment=PATH=$(dirname "$NODE"):/usr/local/bin:/usr/bin:/bin
 StandardOutput=append:$HOME/.dsh/slack-state/watch.out.log
 StandardError=append:$HOME/.dsh/slack-state/watch.err.log
 UNIT_EOF
-{ [ -n "$DEEPBOT_DENY_READ" ] && printf 'Environment=DEEPBOT_DENY_READ=%s\n' "$DEEPBOT_DENY_READ"; } >>"$UNIT"
+{ [ -n "$DEEPBOT_DENY_READ" ] && printf 'Environment=DEEPBOT_DENY_READ=%s\n' "$DEEPBOT_DENY_READ"; } >>"$UNIT_SERVICE"
 cat > "$UNIT_TIMER" <<UNIT_EOF
 [Unit]
 Description=evaluate due deepbot watches every ${INTERVAL_S}s
