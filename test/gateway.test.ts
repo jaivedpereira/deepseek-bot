@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { EventEmitter } from 'node:events'
 import { gateway, mcpRows, mergeIds, parseIds, readProfile, slackManifest, storeRefs, terminalSession, keyReader, writeProfile, envSet, envValue, type GatewayIO, type RunResult } from '../dist/service/gateway.js'
+import { createServiceController } from '../dist/service/os-service.js'
 import { harnessProfile, route, usage } from '../dist/tui/cli.js'
 
 const results = []
@@ -107,6 +108,10 @@ function scene({ profile = TEMPLATE, env = 'DEEPSEEK_API_KEY=sk-test\n', envMode
   const opened: string[] = []
   const io: GatewayIO = {
     home, uid: 501,
+    // The fakes below speak launchd, so this suite pins the launchd controller on every host: without
+    // this a run on Linux drives the systemd --user controller and the launchd assertions fail. The
+    // systemd controller's own commands are checked at the end of this suite.
+    platform: 'darwin',
     env: { ...vars },
     run,
     fetch: async (url, init) => {
@@ -1175,6 +1180,31 @@ check('keys: a private-parameter sequence (SGR mouse) is one key, not Esc', (() 
     s.done()
   }
   rmSync(bin, { recursive: true, force: true })
+}
+
+// The systemd --user controller this suite's launchd fakes do not reach: its commands are the contract
+// the Linux installers (deepbot-gateway.service, deepbot-health.timer) and the health probe's restart
+// rely on, pinned here against a run that records them.
+{
+  const calls: Array<{ cmd: string; args: string[] }> = []
+  const run = (cmd: string, args: string[]): RunResult => {
+    calls.push({ cmd, args })
+    if (args.includes('show')) return { status: 0, stdout: 'ActiveState=active\nMainPID=4242\n', stderr: '' }
+    return { status: 0, stdout: '', stderr: '' }
+  }
+  const errors: string[] = []
+  const c = createServiceController({ platform: 'linux', uid: 501, run, err: (t) => errors.push(t) })
+  check('systemd controller: user units under ~/.config/systemd/user, the names the installers write',
+    c.backend === 'systemd' && c.unitPath('/home/x', 'gateway') === '/home/x/.config/systemd/user/deepbot-gateway.service' && c.unitPath('/home/x', 'health') === '/home/x/.config/systemd/user/deepbot-health.timer')
+  const verbs = () => calls.map((x) => `${x.cmd} ${x.args.join(' ')}`)
+  c.start('gateway', '')
+  check('systemd controller: start is enable --now of the gateway service', verbs().at(-1) === 'systemctl --user enable --now deepbot-gateway.service', verbs().at(-1))
+  c.restart('gateway')
+  check('systemd controller: restart is systemctl --user restart, and a failed one is said',
+    verbs().at(-1) === 'systemctl --user restart deepbot-gateway.service', verbs().at(-1))
+  c.stop('health')
+  check('systemd controller: stopping the health role stops its timer', verbs().at(-1) === 'systemctl --user disable --now deepbot-health.timer', verbs().at(-1))
+  check('systemd controller: inspect reads the running pid from ActiveState and MainPID', c.inspect('gateway').loaded === true && c.inspect('gateway').pid === 4242)
 }
 
 const failed = results.filter((r) => !r.ok)

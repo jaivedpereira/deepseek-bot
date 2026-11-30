@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deepbot — install or update, in one line (macOS):
+# deepbot — install or update, in one line (macOS · Linux):
 #
 #   curl -fsSL https://raw.githubusercontent.com/rlaope/deepseek-bot/master/install.sh | bash
 #
@@ -16,8 +16,8 @@
 #   DEEPBOT_PROFILE  the gateway profile                  (default: the installed service's, else agent)
 #   DEEPBOT_REPO     the git repository to install from   (default this project on GitHub)
 #   DEEPBOT_REF      branch or tag                        (default master)
-#   DSH_BIN          the dsh CLI                          (default: inside DeepSeek Harness.app)
-#   DEEPBOT_SKIP_SERVICES=1   build and configure only; install no launchd jobs
+#   DSH_BIN          the dsh CLI                          (macOS: inside the app; Linux: the dsh on the PATH)
+#   DEEPBOT_SKIP_SERVICES=1   build and configure only; install no launchd/systemd jobs
 #   DEEPBOT_INSTALL_HARNESS   1: install the DeepSeek Harness app when it is missing, asking nothing; 0: never
 set -euo pipefail
 
@@ -224,8 +224,11 @@ install_browser() {   # install_browser <checkout>
   rm -f "$log"
 }
 
+# In-place sed, portable: -i with an attached suffix works on both macOS (BSD) and GNU sed, and the
+# suffix file is the line after, so the edit line a test extracts stays a runnable command on its own.
 set_profile_language() {   # set_profile_language <patch> <en|ko|zh>
-  sed -i '' -e "s/^    language: en$/    language: $2/" "$1"
+  sed -i.bak -e "s/^    language: en$/    language: $2/" "$1"
+  rm -f "$1.bak"
 }
 
 # The first line after the shebang marks a launcher this installer wrote, so a rerun knows it may
@@ -364,8 +367,10 @@ check_dsh_home() {
 # A setting from the environment, else the one the installed gateway service runs with, else the default.
 # An update that put the service back on the defaults would scaffold a second agent home and profile.
 setting() {   # setting <DEEPBOT_HOME|DEEPBOT_PROFILE> <default>
-  local given="${!1:-}" plist="$HOME/Library/LaunchAgents/ai.deepbot.gateway.plist"
-  if [ -z "$given" ] && [ -f "$plist" ]; then
+  local given="${!1:-}" plist="$HOME/Library/LaunchAgents/ai.deepbot.gateway.plist" unit="$HOME/.config/systemd/user/deepbot-gateway.service"
+  if [ -z "$given" ] && [ "$(uname -s)" != Darwin ] && [ -f "$unit" ]; then
+    given="$(sed -n "s/^Environment=$1=//p" "$unit" | tail -n 1)"
+  elif [ -z "$given" ] && [ -f "$plist" ]; then
     given="$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:$1" "$plist" 2>/dev/null || true)"
   fi
   printf '%s\n' "${given:-$2}"
@@ -457,9 +462,20 @@ TTY=''
 if [ -r /dev/tty ] && [ -w /dev/tty ] && (exec </dev/tty) 2>/dev/null; then TTY=/dev/tty; fi
 
 step "checking what this needs"
-[ "$(uname -s)" = "Darwin" ] || die "macOS only: the services are launchd jobs and the sandbox runner is Seatbelt."
-command -v git >/dev/null || die "git is not installed (xcode-select --install)."
-command -v node >/dev/null || die "Node.js 22 or newer is needed (brew install node)."
+OS="$(uname -s)"
+case "$OS" in
+  Darwin|Linux) ;;
+  *) die "$OS is not supported: the services are launchd jobs on macOS and systemd --user units on Linux." ;;
+esac
+if [ "$OS" = Darwin ]; then
+  command -v git >/dev/null || die "git is not installed (xcode-select --install)."
+  command -v node >/dev/null || die "Node.js 22 or newer is needed (brew install node)."
+else
+  command -v git >/dev/null || die "git is not installed (your distribution's git package)."
+  command -v node >/dev/null || die "Node.js 22 or newer is needed (your distribution's nodejs, or nodejs.org)."
+  command -v bwrap >/dev/null || die "bubblewrap is needed to confine commands (your distribution's bubblewrap package)."
+  command -v systemctl >/dev/null || die "systemd is needed to run the user services (systemctl --user)."
+fi
 command -v npm >/dev/null || die "npm is needed (it ships with Node.js)."
 node_major="$(node -p 'process.versions.node.split(".")[0]')"
 [ "$node_major" -ge 22 ] || die "Node.js 22 or newer is needed; this is $(node -v)."
@@ -468,6 +484,10 @@ note "node $(node -v) · git"
 step "DeepSeek Harness"
 if [ -x "$DSH_BIN" ]; then
   note "dsh at $DSH_BIN"
+elif [ "$OS" = Linux ]; then
+  # The harness on Linux is the CLI (npm), not the app: no build of it is downloaded here.
+  [ -z "$DSH_BIN_GIVEN" ] || die "DeepSeek Harness was not found at DSH_BIN=$DSH_BIN."
+  die "the DeepSeek Harness CLI is not on the PATH: npm i -g @deepseek-ai/dsh, or set DSH_BIN to it, then run this again."
 else
   # Only the app's own place is filled: a DSH_BIN someone gave names where they keep the harness, and an
   # app that is there without its CLI is theirs to repair.
@@ -546,7 +566,8 @@ fi
 if [ "$new_profile" -eq 1 ]; then
   patch="$profile_dir/cordis.patch.yml"
   # The terminal only, answering everywhere: `dsh gateway setup` adds a messenger, and '*' already lets it in.
-  sed -i '' -e "s/^    platform: slack$/    platform: ['local']/" "$patch"
+  sed -i.bak -e "s/^    platform: slack$/    platform: ['local']/" "$patch"
+  rm -f "$patch.bak"
   set_profile_language "$patch" "$language"
   provider_rows "$provider" "${key_ref:-}" "${base_url:-}" "${model_id:-}" "${window:-}" "${images:-}" >>"$patch"
   note "profile: the terminal, language $language, model provider $provider"

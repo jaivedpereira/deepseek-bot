@@ -1,10 +1,13 @@
 #!/bin/bash
 # ─────────────────────────────────────────────────────────────────────────────
-# Install the watch runner as a launchd job (evaluates due watches every minute).
+# Install the watch runner as a periodic job (evaluates due watches).
 #
 #   ./install-watch.sh                    install
 #   ./install-watch.sh --status | --uninstall
 #   INTERVAL_S=120 ./install-watch.sh
+#
+# macOS runs it as a launchd job, Linux as a systemd --user timer
+# (deepbot-watch.timer over a oneshot deepbot-watch.service).
 #
 # Watches come from two places, merged by id:
 #   ~/.dsh/watches.json            the operator's own file
@@ -14,12 +17,22 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 DIR="$(pwd)"
 LABEL="ai.deepbot.watch"
+OS="$(uname -s)"
 UID_N="$(id -u)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+UNIT_DIR="$HOME/.config/systemd/user"
+UNIT_SERVICE="$UNIT_DIR/deepbot-watch.service"
+UNIT_TIMER="$UNIT_DIR/deepbot-watch.timer"
 # A setting not given keeps the value the installed job already has: install.sh updates by running this
 # again with none of them, and an unset one used to be written empty — dropping the deny list and the
 # alert target without a word. Set one to an empty value to clear it.
-kept() { [ -f "$PLIST" ] || return 0; /usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:$1" "$PLIST" 2>/dev/null || true; }
+kept() {
+  if [ "$OS" = Darwin ]; then
+    [ -f "$PLIST" ] || return 0; /usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:$1" "$PLIST" 2>/dev/null || true
+  else
+    [ -f "$UNIT_SERVICE" ] || return 0; sed -n "s/^Environment=$1=//p" "$UNIT_SERVICE" | tail -n 1
+  fi
+}
 DEEPBOT_DENY_READ="${DEEPBOT_DENY_READ-$(kept DEEPBOT_DENY_READ)}"
 INTERVAL_S="${INTERVAL_S:-60}"
 NODE="${DEEPBOT_NODE:-$(command -v node || echo /usr/local/bin/node)}"
@@ -46,22 +59,38 @@ if [ "${DEEPBOT_INSTALL_SOURCED:-0}" = 1 ]; then return 0; fi
 case "${1:-}" in
 --status)
   echo "── watch job: $LABEL"
-  launchctl print "gui/$UID_N/$LABEL" >/dev/null 2>&1 \
-    && launchctl print "gui/$UID_N/$LABEL" | grep -E "^\s+(state|runs|last exit code) " | sed 's/^/   /' \
-    || echo "   not registered"
+  if [ "$OS" = Darwin ]; then
+    launchctl print "gui/$UID_N/$LABEL" >/dev/null 2>&1 \
+      && launchctl print "gui/$UID_N/$LABEL" | grep -E "^\s+(state|runs|last exit code) " | sed 's/^/   /' \
+      || echo "   not registered"
+  else
+    if [ -f "$UNIT_TIMER" ]; then
+      systemctl --user list-timers deepbot-watch.timer --no-legend 2>/dev/null | awk '{print "   " $0}'
+    else
+      echo "   not registered"
+    fi
+  fi
   echo "── watches"
   [ -f "$HOME/.dsh/watches.json" ] && echo "   host:  $HOME/.dsh/watches.json" || echo "   host:  (none)"
   ls "$AGENT_HOME/watches"/*.json 2>/dev/null | sed 's/^/   agent: /' || echo "   agent: (none)"
   exit 0 ;;
 --uninstall)
-  launchctl bootout "gui/$UID_N/$LABEL" 2>/dev/null && echo "   stopped" || echo "   (not running)"
-  [ -f "$PLIST" ] && rm -f "$PLIST" && echo "   removed $PLIST"
+  if [ "$OS" = Darwin ]; then
+    launchctl bootout "gui/$UID_N/$LABEL" 2>/dev/null && echo "   stopped" || echo "   (not running)"
+    [ -f "$PLIST" ] && rm -f "$PLIST" && echo "   removed $PLIST"
+  else
+    systemctl --user disable --now deepbot-watch.timer 2>/dev/null && echo "   stopped" || echo "   (not running)"
+    rm -f "$UNIT_SERVICE" "$UNIT_TIMER" && echo "   removed $UNIT_SERVICE and $UNIT_TIMER"
+    systemctl --user daemon-reload 2>/dev/null || true
+  fi
   exit 0 ;;
 esac
 
 echo "=== installing the deepbot watch runner ==="
 [ -x "$NODE" ] || { echo "❌ node not found: $NODE"; exit 1; }
 copy_runtime || exit 1
+
+if [ "$OS" = Darwin ]; then
 
 # A fresh account may have no LaunchAgents directory yet.
 mkdir -p "$(dirname "$PLIST")"
@@ -92,6 +121,40 @@ plutil -lint "$PLIST" >/dev/null 2>&1 || { echo "❌ plist failed plutil -lint";
 if launchctl print "gui/$UID_N/$LABEL" >/dev/null 2>&1; then launchctl bootout "gui/$UID_N/$LABEL" 2>/dev/null; sleep 1; fi
 launchctl bootstrap "gui/$UID_N" "$PLIST" 2>&1 | sed 's/^/   /'
 sleep 1
+
+else
+
+mkdir -p "$UNIT_DIR"
+cat > "$UNIT_SERVICE" <<UNIT_EOF
+[Unit]
+Description=deepbot watch runner
+
+[Service]
+Type=oneshot
+WorkingDirectory=$RUNTIME_DIR
+ExecStart=$NODE $RUNTIME_DIR/watch.mjs
+Environment=DEEPBOT_HOME=$AGENT_HOME
+Environment=PATH=$(dirname "$NODE"):/usr/local/bin:/usr/bin:/bin
+StandardOutput=append:$HOME/.dsh/slack-state/watch.out.log
+StandardError=append:$HOME/.dsh/slack-state/watch.err.log
+UNIT_EOF
+{ [ -n "$DEEPBOT_DENY_READ" ] && printf 'Environment=DEEPBOT_DENY_READ=%s\n' "$DEEPBOT_DENY_READ"; } >>"$UNIT"
+cat > "$UNIT_TIMER" <<UNIT_EOF
+[Unit]
+Description=evaluate due deepbot watches every ${INTERVAL_S}s
+
+[Timer]
+OnBootSec=${INTERVAL_S}
+OnUnitActiveSec=${INTERVAL_S}
+
+[Install]
+WantedBy=timers.target
+UNIT_EOF
+echo "✅ units: $UNIT_SERVICE and $UNIT_TIMER"
+systemctl --user daemon-reload
+systemctl --user enable --now deepbot-watch.timer 2>&1 | sed 's/^/   /'
+
+fi
 echo "── dry run"
 DEEPBOT_HOME="$AGENT_HOME" "$NODE" "$RUNTIME_DIR/watch.mjs" --dry-run | sed 's/^/   /'
 echo

@@ -26,7 +26,11 @@ unset DSH_PROFILE DSH_PROFILE_DIR DSH_SESSION_ID DSH_WEB_URL DSH_SHELL
 # can be found without this variable.
 unset SSH_AUTH_SOCK
 
-DSH_BIN="${DSH_BIN:-/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh}"
+if [ "$(uname -s)" = Darwin ]; then
+  DSH_BIN="${DSH_BIN:-/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh}"
+else
+  DSH_BIN="${DSH_BIN:-$(command -v dsh || true)}"
+fi
 PROFILE="${DEEPBOT_PROFILE:-agent}"
 AGENT_HOME="${DEEPBOT_HOME:-$HOME/.deepbot}"
 PORT="${DEEPBOT_PORT:-19500}"

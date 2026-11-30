@@ -86,9 +86,12 @@ Live `dsh` TUI output: editing a file with inline diffs, inspecting `/memory` bu
 <details>
 <summary><b>Install options</b></summary>
 
-It needs macOS with Node.js 22+, the DeepSeek Harness app and a DeepSeek API key; none is asked for if the
-harness already has one. When the app is missing, the installer offers to download it from DeepSeek's own server,
-checked against the build's published hash. Running the line again updates; so does `dsh update`.
+It needs macOS or Linux with Node.js 22+, the DeepSeek Harness (the app on macOS — its CLI is inside it;
+the `dsh` CLI on Linux, from npm) and a DeepSeek API key; none is asked for if the harness already has one.
+On macOS, when the app is missing, the installer offers to download it from DeepSeek's own server, checked
+against the build's published hash; on Linux the harness is installed by hand (`npm i -g @deepseek-ai/dsh`)
+and the installer refuses to go on without it. Linux also needs `bubblewrap` (the commands' sandbox) and a
+`systemd --user` manager (the services). Running the line again updates; so does `dsh update`.
 
 ```sh
 dsh gateway setup      # connect Slack, Telegram or Discord: ↑↓ and Enter
@@ -120,7 +123,10 @@ The unit suites run in CI against fakes; scenarios against a real model run by h
 `service/install-scenarios.sh` schedules them; Slack and the terminal are in live use.
 What is not verified is listed item by item in [PLAN.md](PLAN.md#unverified).
 
-- macOS only: on Windows the terminal runs by hand, but the installer, services and sandbox are not ported.
+- macOS and Linux. On Linux the services are `systemd --user` units and the commands' sandbox is bubblewrap;
+  `commandNetwork` is refused there for now (the runner fail-closes rather than proxy), and the daily scenario
+  schedule installer (`service/install-scenarios.sh`) is still launchd-only. On Windows the terminal runs by
+  hand, but the installer, services and sandbox are not ported.
 - The sandbox is a policy boundary, not a separate OS user; an MCP server runs outside it, so add only ones you trust.
 - DeepSeek Harness is a release candidate and this project leans on its internals: pin your version.
 

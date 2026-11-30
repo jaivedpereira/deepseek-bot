@@ -2682,6 +2682,10 @@ for (const remove of [false, true]) {
 // proxy of the browse tool's kind and writes where it listens for the sandbox runner, which then holds commands'
 // outbound connections to this machine and points them at it.
 {
+  // The Linux sandbox runner (bubblewrap) fail-closes on a network file — it cannot hold commands to a
+  // proxy — and the adapter refuses the mode at load (index.ts), so the whole block is macOS's to check.
+  if (process.platform === 'linux') console.log('  TODO  commandNetwork: enforced on macOS only — on Linux the runner refuses commands it cannot hold to a proxy, and the config refuses the mode')
+  else {
   const home = mkdtempSync(join(tmpdir(), 'home-'))
   const key = createHash('sha256').update(realpathSync(home)).digest('hex').slice(0, 16)
   const file = join(process.env.DSH_HOME as string, 'deepbot', 'command-network', `${key}.json`)
@@ -2738,6 +2742,7 @@ for (const remove of [false, true]) {
   check('commandNetwork: a mode it does not have is a config error', /commandNetwork: must be 'open', 'local' or 'public'/.test(refused), refused.split('\n')[1] ?? refused)
   target.close()
   rmSync(home, { recursive: true, force: true })
+  }
 }
 
 // 41. A tenant conversation is told its own directory. Its "[your files]", its notes and their tidy-up

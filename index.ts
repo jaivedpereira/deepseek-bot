@@ -458,6 +458,9 @@ export function apply(ctx, config) {
   if (cfg.marks != null && String(cfg.marks).trim() !== '' && !MARKS_MODES.includes(cfg.marks)) problems.push(`marks: must be 'progress', 'simple' or 'off' (got: ${String(cfg.marks)})`)
   if (!['ask', 'deny'].includes(cfg.readOutside)) problems.push(`readOutside: must be 'ask' or 'deny' (got: ${String(cfg.readOutside)})`)
   if (!['open', 'local', 'public'].includes(cfg.commandNetwork)) problems.push(`commandNetwork: must be 'open', 'local' or 'public' (got: ${String(cfg.commandNetwork)})`)
+  // The Linux sandbox runner (bubblewrap) fail-closes when a network file is there — it cannot yet hold
+  // commands to a proxy — so the mode would refuse every command instead of confining them.
+  if (process.platform === 'linux' && cfg.commandNetwork !== 'open') problems.push(`commandNetwork: '${String(cfg.commandNetwork)}' is macOS-only for now — the Linux sandbox runner refuses commands it cannot hold to a proxy; set commandNetwork: open`)
   if (cfg.fetchAllowedHosts != null && (!Array.isArray(cfg.fetchAllowedHosts) || cfg.fetchAllowedHosts.some((h: unknown) => typeof h !== 'string'))) {
     problems.push('fetchAllowedHosts: must be a list of host names (e.g. [example.com])')
   }

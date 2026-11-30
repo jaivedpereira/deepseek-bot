@@ -27,9 +27,11 @@ writeFileSync(join(dir, 'a-file'), '')
 writeFileSync(join(dir, 'b-file'), '')
 /** Source the installer and run one shell line with its helpers; returns { out, code }. */
 function withHelpers(line, env = {}) {
+  // DSH_HOME is scrubbed: a shell the harness itself runs under exports it, and the checks build
+  // homes of their own — an inherited one would make check_dsh_home refuse the default for no reason.
   try {
     const out = execFileSync('/bin/bash', ['-c', `DEEPBOT_INSTALL_SOURCED=1 source "$1"; ${line}`, 'bash', INSTALL], {
-      encoding: 'utf8', cwd: dir, env: { ...process.env, HOME: dir, ...env }, stdio: 'pipe',
+      encoding: 'utf8', cwd: dir, env: { ...process.env, HOME: dir, DSH_HOME: '', ...env }, stdio: 'pipe',
     })
     return { out: out.trim(), code: 0 }
   } catch (e) {
@@ -49,7 +51,7 @@ const installer = readFileSync(INSTALL, 'utf8')
 check('messengers: no platform, channel or messenger token is asked for', !/ask (platform|channels) /.test(installer) && !/put_key (SLACK|TELEGRAM|DISCORD)_/.test(installer), (installer.match(/ask (platform|channels) .*|put_key (SLACK|TELEGRAM|DISCORD)_.*/) ?? [''])[0])
 const fresh = join(dir, 'fresh.yml')
 writeFileSync(fresh, readFileSync(new URL('../profile/cordis.patch.yml', import.meta.url), 'utf8'))
-execFileSync('/bin/bash', ['-c', `${(installer.match(/^\s*sed -i '' -e "s\/\^    platform: slack\$\/.*$/m) ?? ['false'])[0].replace('"$patch"', '"$1"')}`, 'bash', fresh])
+execFileSync('/bin/bash', ['-c', `${(installer.match(/^\s*sed -i\.bak -e "s\/\^    platform: slack\$\/.*$/m) ?? ['false'])[0].replace('"$patch"', '"$1"')}`, 'bash', fresh])
 check('messengers: a new profile serves the terminal alone, answering in every channel', /^    platform: \['local'\]$/m.test(readFileSync(fresh, 'utf8')) && /^    targetChannels: \['\*'\]$/m.test(readFileSync(fresh, 'utf8')), (readFileSync(fresh, 'utf8').match(/^    (platform|targetChannels): .*$/gm) ?? []).join(' | '))
 check('messengers: the end says to connect one with dsh gateway setup', /Connect Slack, Telegram or Discord: .*dsh gateway setup/.test(installer))
 
@@ -417,6 +419,12 @@ for (const installer of ['service/install-service.sh', 'service/install-health.s
   const home = join(root, 'home')
   const setting = (key, env = {}) => withHelpers(`setting ${key} fallback`, { HOME: home, DEEPBOT_HOME: '', DEEPBOT_PROFILE: '', ...env }).out
   check('setting: with no service installed, the default', setting('DEEPBOT_PROFILE') === 'fallback')
+  // The installed job's settings, in the file the platform's service manager runs with.
+  if (process.platform === 'linux') {
+    mkdirSync(join(home, '.config', 'systemd', 'user'), { recursive: true })
+    writeFileSync(join(home, '.config', 'systemd', 'user', 'deepbot-gateway.service'),
+      `[Unit]\nDescription=deepbot gateway\n\n[Service]\nEnvironment=DEEPBOT_PROFILE=work\nEnvironment=DEEPBOT_HOME=/elsewhere/agent\n`)
+  } else {
   mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true })
   writeFileSync(join(home, 'Library', 'LaunchAgents', 'ai.deepbot.gateway.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -424,6 +432,7 @@ for (const installer of ['service/install-service.sh', 'service/install-health.s
 <key>DEEPBOT_PROFILE</key><string>work</string><key>DEEPBOT_HOME</key><string>/elsewhere/agent</string>
 </dict></dict></plist>
 `)
+  }
   check('setting: a rerun keeps the installed service\'s profile and agent home', setting('DEEPBOT_PROFILE') === 'work' && setting('DEEPBOT_HOME') === '/elsewhere/agent', `${setting('DEEPBOT_PROFILE')} ${setting('DEEPBOT_HOME')}`)
   check('setting: one given in the environment wins', setting('DEEPBOT_PROFILE', { DEEPBOT_PROFILE: 'given' }) === 'given')
   check('setting: main takes both from it', /^DEEPBOT_HOME="\$\(setting DEEPBOT_HOME "\$HOME\/dsh-agent"\)"$/m.test(installer) && /^DEEPBOT_PROFILE="\$\(setting DEEPBOT_PROFILE agent\)"$/m.test(installer))
@@ -467,10 +476,13 @@ if (/^if \[ "\$\{DEEPBOT_INSTALL_SOURCED:-0\}" = 1 \]; then return 0; fi$/m.test
   check('scenarios: the job starts node, not a shell', args(xml)[0] === '/opt/node/bin/node' && args(xml)[1] === '-e', JSON.stringify(args(xml).slice(0, 2)))
   check('scenarios: the job\'s own directory is outside the checkout', field(xml, 'WorkingDirectory') === join(home, '.dsh/service'), field(xml, 'WorkingDirectory'))
   check('scenarios: it names the checkout, and every day at 09:30 unless told', field(xml, 'DEEPBOT_REPO') === repoDir && field(xml, 'Hour') === '9' && field(xml, 'Minute') === '30', `${field(xml, 'DEEPBOT_REPO')} ${field(xml, 'Hour')}:${field(xml, 'Minute')}`)
+  if (process.platform === 'linux') console.log('  TODO  scenarios: the kept-schedule and plist-lint checks run on macOS only — the schedule installer is still launchd-only')
+  else {
   writeFileSync(join(home, 'Library/LaunchAgents/ai.deepbot.scenarios.plist'), plist({ HOUR: '6', MINUTE: '5' }))
   const again = plist()
   check('scenarios: run again with nothing set, it keeps the installed schedule', field(again, 'Hour') === '6' && field(again, 'Minute') === '5', `${field(again, 'Hour')}:${field(again, 'Minute')}`)
   check('scenarios: the plist is valid', spawnSync('plutil', ['-lint', join(home, 'Library/LaunchAgents/ai.deepbot.scenarios.plist')]).status === 0)
+  }
   // What node runs: the checkout's run-scenarios.sh, from the checkout, with its exit status the job's.
   const fake = join(dir, 'scenarios-repo')
   mkdirSync(join(fake, 'service'), { recursive: true })

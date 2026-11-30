@@ -1811,7 +1811,8 @@ export function processIO(): GatewayIO {
     fetch: (url, init) => fetch(url, init),
     ask: terminal?.ask,
     choose: terminal?.choose,
-    openUrl: (url) => process.platform === 'darwin' && spawnSync('/usr/bin/open', [url], { stdio: 'ignore' }).status === 0,
+    openUrl: (url) => (process.platform === 'darwin' && spawnSync('/usr/bin/open', [url], { stdio: 'ignore' }).status === 0)
+      || (process.platform === 'linux' && spawnSync('xdg-open', [url], { stdio: 'ignore' }).status === 0),
     out: (text) => { process.stdout.write(`${text}\n`) },
     err: (text) => { process.stderr.write(`${text}\n`) },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
